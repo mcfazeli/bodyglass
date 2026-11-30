@@ -53,12 +53,19 @@ def pin_repo(repo, revision=None, only=None):
     return {"repo": repo, "revision": info.sha, "files": files}
 
 
+def _regular(path):
+    """A real file, not a symlink, directory or special file."""
+    return os.path.isfile(path) and not os.path.islink(path)
+
+
 def file_ok(path, f):
     """SHA256 against the LFS hash; for small non-LFS files, the git blob SHA1 the Hub reports."""
+    if not _regular(path) or os.path.getsize(path) != f["size"]:
+        return False
     if f.get("sha256"):
         h = hashlib.sha256()
     else:
-        h = hashlib.sha1(b"blob %d\0" % os.path.getsize(path))
+        h = hashlib.sha1(b"blob %d\0" % f["size"])
     with open(path, "rb") as fh:
         for b in iter(lambda: fh.read(CHUNK), b""):
             h.update(b)
@@ -236,10 +243,8 @@ class Manager:
             src = os.path.join(base, "community-4bit" if pre else ("gguf" if not mlx else "original"))
             out = os.path.join(base, f"mlx-{variant}bit") if mlx and not pre else src
             total = sum(f["size"] for f in files)
-            done = sum(os.path.getsize(os.path.join(src, f["path"])) for f in files
-                       if os.path.exists(os.path.join(src, f["path"])))
-            done += sum(os.path.getsize(os.path.join(src, f["path"]) + ".part") for f in files
-                        if os.path.exists(os.path.join(src, f["path"]) + ".part"))
+            done = sum(os.path.getsize(p) for f in files for p in (os.path.join(src, f["path"]),
+                       os.path.join(src, f["path"]) + ".part") if _regular(p))
             need = (total - done) + (m["diskGB"][variant if not pre else "4"] * 1e9 if out != src else 0) + 1e9
             free = shutil.disk_usage(self.root).free
             if free < need:
@@ -260,8 +265,10 @@ class Manager:
                 # cached and downloaded bytes alike before conversion or readiness.
                 self._set(mid, msg=f"Checking {f['path']}")
                 if not file_ok(dest, f):
-                    os.remove(dest)
-                    raise OSError(f"{f['path']} does not match the Hub's checksum; refused and deleted")
+                    if os.path.isdir(dest) and not os.path.islink(dest):   # never delete a folder we didn't write
+                        raise OSError(f"{f['path']} is a folder, not the model file; refused (remove it, then retry)")
+                    os.remove(dest)   # a symlink: removes only the link
+                    raise OSError(f"{f['path']} does not match the Hub's size and checksum; refused and deleted")
             if out != src:
                 self._set(mid, status="converting", msg=f"Converting to MLX {variant}-bit on this Mac")
                 shutil.rmtree(out, ignore_errors=True)

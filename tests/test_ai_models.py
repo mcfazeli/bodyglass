@@ -289,3 +289,60 @@ def test_later_corrupt_cached_file_blocks_conversion_after_download(tmp_path, mo
     assert am.file_ok(src / "model.safetensors", files[0])
     assert not (src / "config.json").exists()
     assert mgr.installed("m") is None
+
+
+def test_file_ok_rejects_non_files_and_wrong_size(tmp_path):
+    data = b"synthetic weights"
+    real = tmp_path / "w.bin"
+    real.write_bytes(data)
+    f = _f("w.bin", data)
+    assert am.file_ok(str(real), f)
+    (tmp_path / "dir").mkdir()
+    link = tmp_path / "link.bin"
+    link.symlink_to(real)   # points at a file with the right bytes, still refused
+    empty = tmp_path / "empty.bin"
+    empty.write_bytes(b"")
+    short = tmp_path / "short.bin"
+    short.write_bytes(data[:-1])
+    for p in ("dir", "link.bin", "empty.bin", "short.bin", "missing.bin"):
+        assert not am.file_ok(str(tmp_path / p), f), p
+        assert not am.file_ok(str(tmp_path / p), _f("w.bin", data, lfs=False)), p
+    assert not am.file_ok(str(real), dict(f, size=len(data) + 1))   # right hash, wrong pinned size
+
+
+def _cache_run(tmp_path, monkeypatch, plant):
+    """Start a download with something already planted at the model file's path; return the final state."""
+    data = b"synthetic weights"
+    files = [_f("model.safetensors", data)]
+    dest = tmp_path / "m" / "original" / "model.safetensors"
+    dest.parent.mkdir(parents=True)
+    plant(dest, data)
+    monkeypatch.setattr(am, "fetch", lambda *a: pytest.fail("planted file must not be downloaded over"))
+    monkeypatch.setattr(am, "convert", lambda *a: pytest.fail("refused file must not be converted"))
+    mgr = am.Manager(str(tmp_path), _manifest(files))
+    mgr.start("m")
+    return _wait(mgr), dest
+
+
+def test_cached_symlink_is_refused_and_only_the_link_removed(tmp_path, monkeypatch):
+    target = tmp_path / "elsewhere.bin"
+
+    def plant(dest, data):
+        target.write_bytes(data * 1000)   # big target: must not count towards the download progress
+        dest.symlink_to(target)
+    st, dest = _cache_run(tmp_path, monkeypatch, plant)
+    assert st["status"] == "error" and "checksum" in st["error"], st
+    assert st["done"] == 0
+    assert not os.path.lexists(dest) and target.exists()
+
+
+def test_cached_directory_is_refused_and_kept(tmp_path, monkeypatch):
+    st, dest = _cache_run(tmp_path, monkeypatch, lambda dest, data: dest.mkdir())
+    assert st["status"] == "error" and "folder" in st["error"], st
+    assert dest.is_dir()
+
+
+def test_cached_wrong_size_file_is_refused_and_deleted(tmp_path, monkeypatch):
+    st, dest = _cache_run(tmp_path, monkeypatch, lambda dest, data: dest.write_bytes(data + b"!"))
+    assert st["status"] == "error" and "size" in st["error"], st
+    assert not dest.exists()

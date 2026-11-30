@@ -125,7 +125,7 @@ file), which would remove the 1 mm "cauliflower" look.
 * Development and testing use **only public sample data** (see "Test data" in README).
 * At runtime: the server binds to 127.0.0.1, answers only requests whose Host is `127.0.0.1:<port>` or
   `localhost:<port>` (no DNS rebinding) and refuses POSTs from any other Origin (no cross-site requests from
-  other open web pages); the CSP blocks every external origin, and all JS is vendored. Processing and cache stay on
+  other open web pages); a POST body must be a JSON object of at most 64 MB (else 400, or 413 before reading it); the CSP blocks every external origin, and all JS is vendored. Processing and cache stay on
   the local disk. The internet is used only by `install.sh`, by AI model downloads the user starts, and by ChatGPT
   if the user signs in to it (called from the local server, never from the page).
 * Structure-labelling weights are downloaded once at install time, never at scan time. (FastSurfer checks for its
@@ -276,7 +276,7 @@ not part of this table.
   with ChatGPT per developers.openai.com/siwc, scope gate on `chatgpt.tokens.use.direct`, POST /v1/responses with
   `store:false, stream:true`).
 - **Models** (`ai_models.Manager`): bundled pinned manifest (`ai_models.json`, made by `tools/pin_ai_models.py`),
-  per-file SHA256 (LFS) / git-blob SHA1 checks, Range resume, pause, free-disk check, redirect host allowlist,
+  per-file size and SHA256 (LFS) / git-blob SHA1 checks on regular files only (symlinks and folders are refused), Range resume, pause, free-disk check, redirect host allowlist,
   `mlx_lm.convert` / `mlx_vlm.convert` then the originals are deleted; state in `models/state.json`; unfinished
   downloads resume at server start. Data: `~/Library/Application Support/BodyGlass/{models,chatgpt}`.
 
