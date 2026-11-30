@@ -2,6 +2,15 @@
 
 Short log of decisions that shape BodyGlass. Newest first. Add an entry in the PR that makes or changes one.
 
+## 2026-11 The local server refuses malformed or oversized POSTs, and the model cache accepts only real files
+After the existing Host/Origin check, every POST must carry a whole-number `Content-Length` (missing still means an
+empty body, `{}`) and a body that is a JSON object; anything else gets 400 with a JSON `error`. Bodies over 64 MB get
+413 before any of the body is read; the largest real request, an Ask AI message with one picture scaled to
+1024 px, is far smaller. In the AI model cache, a cached or downloaded file counts only if it is a regular file
+(not a symlink, folder or special file) with the pinned size, checked before hashing; a symlink is removed (only
+the link, never its target) and a folder is refused but left in place, so setup never deletes something it did not
+write. Download progress counts only regular files. No dependencies or network calls are added.
+
 ## 2026-11 Background work is queued per case, one heavy job at a time, and deletion waits for it
 Every background stage (quick model, detailed structures, other-scan alignment and veins, neck, upgrades of older
 cases at start) is a job that belongs to one case from the moment it is queued, and its progress updates only that

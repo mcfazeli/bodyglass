@@ -59,3 +59,46 @@ def test_every_response_refuses_framing_and_sniffing(tmp_path):
             assert r.getheader("Referrer-Policy") == "no-referrer", (method, path)
     finally:
         httpd.shutdown()
+
+
+def raw_post(port, body=b"", length=None, origin=None):
+    """POST /api/export with a hand-written Content-Length (http.client won't send bad ones); returns status, JSON."""
+    import json
+    import socket
+    head = ["POST /api/export HTTP/1.1", f"Host: 127.0.0.1:{port}", "Connection: close"]
+    if length is not None:
+        head.append(f"Content-Length: {length}")
+    if origin:
+        head.append(f"Origin: {origin}")
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(("\r\n".join(head) + "\r\n\r\n").encode() + body)
+        resp = b""
+        while chunk := s.recv(65536):
+            resp += chunk
+    status = int(resp.split(b" ", 2)[1])
+    payload = resp.split(b"\r\n\r\n", 1)[1]
+    return status, json.loads(payload) if payload.startswith(b"{") else None
+
+
+def test_malformed_post_bodies_get_clear_errors(tmp_path):
+    httpd = server.serve(0, str(tmp_path))
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        for body in (b"{not json", b"\xff\xfe", b"[]", b'"x"', b"3", b"null"):   # invalid JSON / not an object
+            st, j = raw_post(port, body, len(body))
+            assert st == 400 and "JSON object" in j["error"], body
+        for length in ("abc", "-1", "1.5"):
+            st, j = raw_post(port, b"{}", length)
+            assert st == 400 and "Content-Length" in j["error"], length
+        # over the cap: refused from the headers alone; no body is sent, so a read would hang until the timeout
+        st, j = raw_post(port, length=server.MAX_BODY + 1)
+        assert st == 413 and "larger" in j["error"]
+        # missing Content-Length is an empty body, i.e. {}: the endpoint's own error, as before
+        assert raw_post(port) == (400, {"error": "case not found"})
+        assert raw_post(port, b"{}", 2) == (400, {"error": "case not found"})   # the server kept serving
+        # another site is refused first, whatever the body
+        assert raw_post(port, b"[]", 2, origin="https://evil.example")[0] == 403
+        assert raw_post(port, length="abc", origin="https://evil.example")[0] == 403
+    finally:
+        httpd.shutdown()

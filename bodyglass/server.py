@@ -23,6 +23,7 @@ EXAMPLE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 BUSY = "This scan is already being processed. Please wait until it has finished."
 DELETING = "This model is being deleted."
 WEB = os.path.join(os.path.dirname(__file__), "web")
+MAX_BODY = 64 * 1024 * 1024   # well above the largest image the Ask AI panel attaches
 
 
 def app_dir():
@@ -292,8 +293,20 @@ def make_handler(cases_root, jobs):
             if not self._trusted():
                 return self.send_error(403)
             p = urlparse(self.path).path
-            n = int(self.headers.get("Content-Length") or 0)
-            data = json.loads(self.rfile.read(n) or b"{}")
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            if n < 0:
+                return self._json({"error": "Content-Length must be a whole number of bytes"}, 400)
+            if n > MAX_BODY:   # refuse before reading anything into memory
+                return self._json({"error": f"Request is larger than {MAX_BODY // 2**20} MB"}, 413)
+            try:
+                data = json.loads(self.rfile.read(n) or b"{}")
+            except (ValueError, RecursionError):   # bad JSON or bad UTF-8; RecursionError: absurdly deep nesting
+                data = None
+            if not isinstance(data, dict):
+                return self._json({"error": "Request body must be a JSON object"}, 400)
             if p == "/api/choose-folder":
                 if platform.system() != "Darwin":
                     return self._json({"error": "Folder dialog is macOS only; pass the folder on the command line."}, 400)
